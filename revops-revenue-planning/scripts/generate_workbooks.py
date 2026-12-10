@@ -473,6 +473,7 @@ def generate_bottoms_up_planning_sheet(out_path):
     ]
 
     row += 1
+    first_segment_row = row
     for data_row in segment_data:
         ws_segments.cell(row=row, column=1).value = data_row[0]
         ws_segments.cell(row=row, column=1).alignment = _left_align()
@@ -502,18 +503,20 @@ def generate_bottoms_up_planning_sheet(out_path):
         row += 1
 
     # Total row
+    last_segment_row = row - 1
+    segment_total_row = row
     ws_segments.cell(row=row, column=1).value = "TOTAL FORECAST"
     ws_segments.cell(row=row, column=1).font = Font(bold=True)
     ws_segments.cell(row=row, column=1).fill = PatternFill(start_color="00E8F4F0", end_color="00E8F4F0", fill_type="solid")
     ws_segments.cell(row=row, column=1).border = _thin_border()
 
-    ws_segments.cell(row=row, column=2).value = f"=SUM(B5:B9)"
+    ws_segments.cell(row=row, column=2).value = f"=SUM(B{first_segment_row}:B{last_segment_row})"
     ws_segments.cell(row=row, column=2).number_format = "#,##0"
     ws_segments.cell(row=row, column=2).font = Font(bold=True)
     ws_segments.cell(row=row, column=2).fill = PatternFill(start_color="00E8F4F0", end_color="00E8F4F0", fill_type="solid")
     ws_segments.cell(row=row, column=2).border = _thin_border()
 
-    ws_segments.cell(row=row, column=5).value = f"=SUM(E5:E9)"
+    ws_segments.cell(row=row, column=5).value = f"=SUM(E{first_segment_row}:E{last_segment_row})"
     ws_segments.cell(row=row, column=5).number_format = "#,##0"
     ws_segments.cell(row=row, column=5).font = Font(bold=True)
     ws_segments.cell(row=row, column=5).fill = PatternFill(start_color="00E8F4F0", end_color="00E8F4F0", fill_type="solid")
@@ -642,7 +645,7 @@ def generate_bottoms_up_planning_sheet(out_path):
     ws_recon.cell(row=row, column=1).value = "Bottoms-Up (Segments)"
     ws_recon.cell(row=row, column=1).alignment = _left_align()
     ws_recon.cell(row=row, column=1).border = _thin_border()
-    ws_recon.cell(row=row, column=2).value = "=Segments!E10"
+    ws_recon.cell(row=row, column=2).value = f"=Segments!E{segment_total_row}"
     ws_recon.cell(row=row, column=2).number_format = "#,##0"
     ws_recon.cell(row=row, column=2).alignment = _right_align()
     ws_recon.cell(row=row, column=2).border = _thin_border()
