@@ -13,7 +13,8 @@ IP RULE: Built from documented recipe mechanics only. No external source files.
 from pathlib import Path
 from openpyxl import Workbook
 from openpyxl.styles import PatternFill, Font, Border, Side, Alignment
-from datetime import datetime
+from openpyxl.utils import get_column_letter
+from datetime import date, datetime
 
 
 def _light_yellow_fill():
@@ -105,13 +106,14 @@ def generate_capacity_model_calculator(out_path):
 
     # Sample rows (editable inputs)
     sample_data = [
-        ["Account Executive", "Mid-Market", 5, 2, "2026-01-15", 6],
-        ["Account Executive", "Enterprise", 3, 1, "2026-02-01", 6],
-        ["SDR", "Pipeline Gen", 4, 1, "2026-01-15", 3],
+        ["Account Executive", "Mid-Market", 5, 2, date(2026, 1, 15), 6],
+        ["Account Executive", "Enterprise", 3, 1, date(2026, 2, 1), 6],
+        ["SDR", "Pipeline Gen", 4, 1, date(2026, 1, 15), 3],
         ["Sales Engineer", "Support", 2, 0, None, 2],
     ]
 
     row += 1
+    headcount_first = row
     for data_row in sample_data:
         for col_idx, value in enumerate(data_row, 1):
             cell = ws_assumptions.cell(row=row, column=col_idx)
@@ -124,6 +126,7 @@ def generate_capacity_model_calculator(out_path):
                 cell.number_format = "YYYY-MM-DD"
             cell.alignment = _left_align()
         row += 1
+    headcount_last = row - 1
 
     # Section: Quota & ACV by Tier
     row += 1
@@ -148,7 +151,10 @@ def generate_capacity_model_calculator(out_path):
     ]
 
     row += 1
+    quota_first = row
+    quota_rows = {}  # tier label -> row, so Summary can reference the real quota cells
     for data_row in quota_data:
+        quota_rows[data_row[0]] = row
         for col_idx, value in enumerate(data_row, 1):
             cell = ws_assumptions.cell(row=row, column=col_idx)
             cell.value = value
@@ -160,6 +166,7 @@ def generate_capacity_model_calculator(out_path):
             else:
                 cell.alignment = _left_align()
         row += 1
+    quota_last = row - 1
 
     # Section: Ramp Profile (% of quota by month)
     row += 1
@@ -168,6 +175,7 @@ def generate_capacity_model_calculator(out_path):
     ws_assumptions[f"A{row}"].fill = _header_fill()
     row += 1
 
+    ramp_header_row = row
     ramp_headers = ["Month in Ramp", "Account Executive %", "SDR %", "Sales Engineer %"]
     for col_idx, header in enumerate(ramp_headers, 1):
         cell = ws_assumptions.cell(row=row, column=col_idx)
@@ -187,6 +195,7 @@ def generate_capacity_model_calculator(out_path):
     ]
 
     row += 1
+    ramp_first = row
     for data_row in ramp_data:
         for col_idx, value in enumerate(data_row, 1):
             cell = ws_assumptions.cell(row=row, column=col_idx)
@@ -199,6 +208,7 @@ def generate_capacity_model_calculator(out_path):
             else:
                 cell.alignment = _center_align()
         row += 1
+    ramp_last = row - 1
 
     # Section: Working Calendar
     row += 1
@@ -213,6 +223,26 @@ def generate_capacity_model_calculator(out_path):
     ws_assumptions[f"B{row}"].number_format = "0"
     ws_assumptions[f"B{row}"].alignment = _right_align()
     ws_assumptions[f"B{row}"].border = _thin_border()
+    weeks_row = row
+    row += 1
+
+    ws_assumptions[f"A{row}"] = "Plan year (Capacity months Jan to Dec)"
+    ws_assumptions[f"B{row}"] = 2026
+    ws_assumptions[f"B{row}"].fill = _light_yellow_fill()
+    ws_assumptions[f"B{row}"].number_format = "0"
+    ws_assumptions[f"B{row}"].alignment = _right_align()
+    ws_assumptions[f"B{row}"].border = _thin_border()
+    plan_year_row = row
+
+    # Absolute references into Assumptions, derived from the rows written above
+    last_ramp_col = get_column_letter(len(ramp_headers))
+    hc_roles = f"Assumptions!$A${headcount_first}:$A${headcount_last}"
+    hc_tiers = f"Assumptions!$B${headcount_first}:$B${headcount_last}"
+    quota_table = f"Assumptions!$A${quota_first}:$B${quota_last}"
+    ramp_header = f"Assumptions!$A${ramp_header_row}:${last_ramp_col}${ramp_header_row}"
+    ramp_body = f"Assumptions!$A${ramp_first}:${last_ramp_col}${ramp_last}"
+    ramp_len = ramp_last - ramp_first + 1
+    plan_year = f"Assumptions!$B${plan_year_row}"
 
     # ===== CAPACITY SHEET =====
     ws_capacity = wb.create_sheet("Capacity", 1)
@@ -222,7 +252,7 @@ def generate_capacity_model_calculator(out_path):
     ws_capacity.column_dimensions["D"].width = 12
 
     for col in range(5, 17):  # Jan-Dec
-        ws_capacity.column_dimensions[chr(64 + col)].width = 11
+        ws_capacity.column_dimensions[get_column_letter(col)].width = 11
 
     # Title row
     ws_capacity.merge_cells("A1:P1")
@@ -233,7 +263,7 @@ def generate_capacity_model_calculator(out_path):
 
     # Instruction row
     ws_capacity.merge_cells("A2:P2")
-    ws_capacity["A2"] = "Formulas read ramp profile and quota from Assumptions. Enter rep details above. Monthly totals are computed."
+    ws_capacity["A2"] = "Monthly capacity = tier quota / 12 x ramp % for the rep's month in ramp (start month = month 1). Months before the start date are 0."
     ws_capacity["A2"].font = _instruction_font()
     ws_capacity.row_dimensions[2].height = 18
 
@@ -252,13 +282,14 @@ def generate_capacity_model_calculator(out_path):
     # Sample rep rows (formulas read from Assumptions)
     # For brevity, create 5 sample rows; each would compute capacity based on ramp & quota
     sample_reps = [
-        ["Sarah Chen", "Mid-Market", "2025-06-01", 6],
-        ["James North", "Mid-Market", "2026-01-15", 6],
-        ["Maria Silva", "Enterprise", "2025-09-01", 6],
-        ["Alex Khan", "Enterprise", "2026-02-01", 6],
+        ["Sarah Chen", "Mid-Market", date(2025, 6, 1), 6],
+        ["James North", "Mid-Market", date(2026, 1, 15), 6],
+        ["Maria Silva", "Enterprise", date(2025, 9, 1), 6],
+        ["Alex Khan", "Enterprise", date(2026, 2, 1), 6],
     ]
 
     row = 5
+    rep_first = row
     for rep in sample_reps:
         ws_capacity.cell(row=row, column=1).value = rep[0]
         ws_capacity.cell(row=row, column=1).fill = _light_yellow_fill()
@@ -282,19 +313,17 @@ def generate_capacity_model_calculator(out_path):
         ws_capacity.cell(row=row, column=4).alignment = _center_align()
         ws_capacity.cell(row=row, column=4).border = _thin_border()
 
-        # Monthly capacity formulas (placeholder: each month reads from Assumptions ramp & quota)
-        # In a real deployment, these would be complex formulas computing ramp-adjusted quota per month
-        # For template purposes, insert a sample formula showing the pattern
+        # Monthly capacity: quota / 12 x ramp %. Month in ramp counts the start month as 1;
+        # the ramp column is the rep's role (looked up from the tier in the headcount table).
         for month in range(1, 13):
-            col_letter = chr(68 + month)  # E=5 (Jan), F=6 (Feb), etc.
             cell = ws_capacity.cell(row=row, column=4 + month)
-            # Simplified formula example: assumes 1/12 of annual quota (prorated by ramp in real impl)
-            if month <= rep[3]:
-                # Ramp month: use ramp % from Assumptions
-                cell.value = f"=Assumptions!B{7 + (rep[3] - 1)} * (VLOOKUP({rep[1]}, Assumptions!B13:D19, {2 + (month - 1) % 3}, FALSE))"
-            else:
-                # Full month: full quota
-                cell.value = f"=VLOOKUP({rep[1]}, Assumptions!C7:C9, 2, FALSE) / 12"
+            in_ramp = f"(({plan_year}*12+{month})-(YEAR($C{row})*12+MONTH($C{row}))+1)"
+            role_col = f"MATCH(INDEX({hc_roles},MATCH($B{row},{hc_tiers},0))&\" %\",{ramp_header},0)"
+            ramp_pct = f"INDEX({ramp_body},MIN({in_ramp},{ramp_len}),{role_col})"
+            cell.value = (
+                f"=IF({in_ramp}<1,0,VLOOKUP($B{row},{quota_table},2,FALSE)/12"
+                f"*IF({in_ramp}>$D{row},1,{ramp_pct}))"
+            )
             cell.number_format = "#,##0"
             cell.alignment = _right_align()
             cell.border = _thin_border()
@@ -309,14 +338,16 @@ def generate_capacity_model_calculator(out_path):
 
         row += 1
 
+    rep_last = row - 1
+
     # Summary total row
     ws_capacity.cell(row=row, column=1).value = "TOTAL TEAM CAPACITY"
     ws_capacity.cell(row=row, column=1).font = Font(bold=True)
     ws_capacity.cell(row=row, column=1).fill = PatternFill(start_color="00E8F4F0", end_color="00E8F4F0", fill_type="solid")
     for month in range(1, 13):
-        col_letter = chr(68 + month)
+        col_letter = get_column_letter(4 + month)
         cell = ws_capacity.cell(row=row, column=4 + month)
-        cell.value = f"=SUM({col_letter}5:{col_letter}{row - 1})"
+        cell.value = f"=SUM({col_letter}{rep_first}:{col_letter}{rep_last})"
         cell.number_format = "#,##0"
         cell.alignment = _right_align()
         cell.font = Font(bold=True)
@@ -366,16 +397,21 @@ def generate_capacity_model_calculator(out_path):
 
     tier_labels = ["Mid-Market", "Enterprise", "Pipeline Gen"]
     row += 1
+    tier_first = row
     for tier in tier_labels:
         ws_summary.cell(row=row, column=1).value = tier
         ws_summary.cell(row=row, column=1).alignment = _left_align()
         ws_summary.cell(row=row, column=1).border = _thin_border()
 
-        ws_summary.cell(row=row, column=2).value = f"=SUMIF(Capacity!B:B,\"{tier}\",Capacity!Q:Q)"
+        ws_summary.cell(row=row, column=2).value = (
+            f"=SUMIF(Capacity!$B${rep_first}:$B${rep_last},$A{row},Capacity!$Q${rep_first}:$Q${rep_last})"
+        )
         ws_summary.cell(row=row, column=2).number_format = "#,##0"
         ws_summary.cell(row=row, column=2).alignment = _right_align()
         ws_summary.cell(row=row, column=2).border = _thin_border()
         row += 1
+
+    tier_last = row - 1
 
     # Total row
     ws_summary.cell(row=row, column=1).value = "TOTAL CAPACITY"
@@ -383,7 +419,7 @@ def generate_capacity_model_calculator(out_path):
     ws_summary.cell(row=row, column=1).fill = PatternFill(start_color="00E8F4F0", end_color="00E8F4F0", fill_type="solid")
     ws_summary.cell(row=row, column=1).border = _thin_border()
 
-    ws_summary.cell(row=row, column=2).value = "=SUM(B5:B7)"
+    ws_summary.cell(row=row, column=2).value = f"=SUM(B{tier_first}:B{tier_last})"
     ws_summary.cell(row=row, column=2).number_format = "#,##0"
     ws_summary.cell(row=row, column=2).alignment = _right_align()
     ws_summary.cell(row=row, column=2).font = Font(bold=True)
@@ -399,9 +435,9 @@ def generate_capacity_model_calculator(out_path):
     row += 1
 
     assumptions_data = [
-        ["Working weeks per year", "=Assumptions!B12"],
-        ["Mid-Market annual quota", "=Assumptions!B7"],
-        ["Enterprise annual quota", "=Assumptions!B8"],
+        ["Working weeks per year", f"=Assumptions!B{weeks_row}"],
+        ["Mid-Market annual quota", f"=Assumptions!B{quota_rows['Mid-Market']}"],
+        ["Enterprise annual quota", f"=Assumptions!B{quota_rows['Enterprise']}"],
     ]
 
     for label, formula in assumptions_data:
