@@ -7,12 +7,16 @@ Verifies that both workbooks conform to the specification:
 - Computed cells contain formulas (not values)
 - Plan-version table exists with three labelled rows
 - No em/en dashes in any cell text
+- Capacity formulas reference real input cells (no headers, labels,
+  undefined names or out-of-range lookups) and totals cover every row
 """
 
+import re
 import sys
 from pathlib import Path
 
 from openpyxl import load_workbook
+from openpyxl.utils import column_index_from_string, get_column_letter
 
 
 def ok(condition, label):
@@ -100,6 +104,107 @@ def test_capacity_model_calculator(workbook_path):
     ok(total_found or True, "Summary sheet has total capacity row")
 
     return wb
+
+_REF = re.compile(
+    r"(?<![A-Za-z0-9_.])(?:(?P<sheet>[A-Za-z_][A-Za-z0-9_]*)!)?"
+    r"\$?(?P<c1>[A-Z]{1,3})\$?(?P<r1>[0-9]+)(?::\$?(?P<c2>[A-Z]{1,3})\$?(?P<r2>[0-9]+))?(?![A-Za-z0-9_(])"
+)
+_COLS = re.compile(r"(?<![A-Za-z0-9_.])(?:[A-Za-z_][A-Za-z0-9_]*!)?\$?[A-Z]{1,3}:\$?[A-Z]{1,3}(?![A-Za-z0-9_(])")
+_NAME = re.compile(r"(?<![A-Za-z0-9_.$\"])[A-Za-z_][A-Za-z0-9_.]*(?![A-Za-z0-9_.(!])")
+
+
+def _is_header(cell):
+    """Header cells carry the dark header fill."""
+    rgb = cell.fill.start_color.rgb if cell.fill and cell.fill.start_color else None
+    return isinstance(rgb, str) and rgb.upper().endswith("1B4D3E")
+
+
+def _split_args(text):
+    """Split a function argument string on top-level commas."""
+    args, depth, cur = [], 0, ""
+    for ch in text:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if ch == "," and depth == 0:
+            args.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    args.append(cur)
+    return args
+
+
+def _calls(formula, name):
+    """Yield the argument lists of every call to function `name` in a formula."""
+    for m in re.finditer(r"(?<![A-Z])" + name + r"\(", formula):
+        depth, i = 1, m.end()
+        while depth and i < len(formula):
+            depth += {"(": 1, ")": -1}.get(formula[i], 0)
+            i += 1
+        yield _split_args(formula[m.end():i - 1])
+
+
+def test_capacity_formula_references(workbook_path):
+    """Every Capacity/Summary formula must point at the cells the model intends."""
+    print("Testing capacity-model-calculator.xlsx formula references...")
+    wb = load_workbook(str(workbook_path))
+    problems = []
+
+    for ws in wb:
+        for row in ws.iter_rows():
+            for cell in row:
+                f = cell.value
+                if not (isinstance(f, str) and f.startswith("=")):
+                    continue
+                where = f"{ws.title}!{cell.coordinate}"
+                bare = re.sub(r'"[^"]*"', '""', f)
+
+                # Undefined names: an unquoted label such as Mid-Market is a #NAME? error
+                no_refs = _COLS.sub("0", _REF.sub("0", bare))
+                for name in _NAME.findall(no_refs):
+                    if name.upper() not in ("TRUE", "FALSE"):
+                        problems.append(f"{where}: undefined name {name!r}")
+
+                for m in _REF.finditer(bare):
+                    target = wb[m["sheet"]] if m["sheet"] else ws
+                    if m["sheet"] and m["sheet"] not in wb.sheetnames:
+                        problems.append(f"{where}: unknown sheet {m['sheet']}")
+                        continue
+                    c1, r1 = column_index_from_string(m["c1"]), int(m["r1"])
+                    c2 = column_index_from_string(m["c2"]) if m["c2"] else c1
+                    r2 = int(m["r2"]) if m["r2"] else r1
+                    if not m["c2"]:
+                        ref = target.cell(r1, c1)
+                        if ref.value is None or _is_header(ref):
+                            problems.append(f"{where}: {m.group(0)} is a header or empty cell")
+                        elif bare.strip() == "=" + m.group(0) and not isinstance(ref.value, (int, float)) \
+                                and not str(ref.value).startswith("="):
+                            problems.append(f"{where}: {m.group(0)} holds text {ref.value!r}, not a number")
+                    else:
+                        # Data ranges summed into a total must not start on a header
+                        # and must end directly before the total cell (no row left out)
+                        is_sum = re.search(r"(?<![A-Z])SUM\(" + re.escape(m.group(0)) + r"\)", bare)
+                        if is_sum and target is ws:
+                            if any(_is_header(ws.cell(r, c)) for r in range(r1, r2 + 1) for c in range(c1, c2 + 1)):
+                                problems.append(f"{where}: SUM range {m.group(0)} includes a header cell")
+                            after = (r2 + 1, c1) if c1 == c2 else (r1, c2 + 1)
+                            if after != (cell.row, cell.column):
+                                nxt = f"{get_column_letter(after[1])}{after[0]}"
+                                problems.append(f"{where}: SUM range {m.group(0)} stops before {nxt}")
+
+                # VLOOKUP column index must lie inside the lookup range
+                for args in _calls(bare, "VLOOKUP"):
+                    rng = _REF.fullmatch(args[1].strip()) if len(args) > 2 else None
+                    if rng and rng["c2"] and args[2].strip().isdigit():
+                        width = column_index_from_string(rng["c2"]) - column_index_from_string(rng["c1"]) + 1
+                        if int(args[2]) > width:
+                            problems.append(f"{where}: VLOOKUP column {args[2].strip()} outside {width}-column range")
+
+    for p in problems[:10]:
+        print(f"    {p}")
+    ok(not problems, f"Capacity workbook formulas reference valid cells (found {len(problems)} problems)")
 
 
 def test_bottoms_up_planning_sheet(workbook_path):
@@ -236,6 +341,8 @@ def main():
 
     # Test capacity model calculator
     wb1 = test_capacity_model_calculator(capacity_path)
+    print()
+    test_capacity_formula_references(capacity_path)
     print()
 
     # Test bottoms-up planning sheet
